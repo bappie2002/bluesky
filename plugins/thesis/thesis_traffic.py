@@ -9,9 +9,14 @@
   - Creates every drone at its entry speed at the first update after its drawn time, placed where it is at that update;
     counts a drone created within SEP_H of another (VPMS close_entries, event entry_close; expected 0).
   - Stops (HOLD) when every drone of the measured window has landed.
+  - Inflow after the measured hour (block 34): STOP (the default, as before) draws arrivals up to the end of the
+    measured hour; CONTINUE draws them INFLOW_AFTER s longer with the same demand and the same random streams, so the
+    drones up to the end of the measured hour are exactly the same and only the inflow after it differs. Those later
+    drones are not measured (event runin). Writes plan.csv (every drawn arrival) next to the flight log.
   - Video mode (TRAFFIC VIDEO ON/OFF, only for the GUI): announced drones as ghost drones AN#### flying to their gate.
 Every number and formula: experimenten/config/model.py (imported as M). Commands:
-  TRAFFIC demand seed [eta_err_pct] [BASE|LONG] [warmup_s] [measure_s] [gate_share] [share_lc]     e.g. TRAFFIC 60 1
+  TRAFFIC demand seed [eta_err_pct] [BASE|LONG] [warmup_s] [measure_s] [gate_share] [share_lc] [soc] [peak] [inflow]
+                                                                                                     e.g. TRAFFIC 60 1
   TRAFFIC VIDEO ON|OFF
 (File name thesis_traffic.py: 'traffic' is already a BlueSky module.)
 """
@@ -46,6 +51,7 @@ class Traffic(core.Entity):
 
     def clear(self):
         self.plan, self.next, self.waiting, self.measured, self.done = None, 0, [], set(), False
+        self.n_end = 0                            # arrivals before the end of the measured hour (block 34)
         self.video, self.ghosts = False, {}       # video mode: k -> ghost call sign
         self.t0, self.warmup, self.measure = 0.0, M.WARMUP, M.MEASURE
 
@@ -128,7 +134,7 @@ class Traffic(core.Entity):
         return True
 
     def check_end(self):
-        if self.done or self.next < len(self.plan["time"]) or self.waiting:
+        if self.done or self.next < self.n_end or self.waiting:      # block 34: later arrivals (CONTINUE) do not count
             return
         if not any(acid in self.measured for acid in traf.id):
             self.done = True
@@ -138,10 +144,10 @@ class Traffic(core.Entity):
     @stack.command(name="TRAFFIC")
     def start(self, demand: str, seed: str = "1", eta: float = 0.0, pad: str = "BASE",
               warmup: float = M.WARMUP, measure: float = M.MEASURE, gate_share: float = 0.25,
-              share_lc: float = M.SHARE_LC, soc: str = "BASE", peak: str = "NONE"):
-        """TRAFFIC demand seed [eta_err_pct] [BASE|LONG] [warmup_s] [measure_s] [gate_share] [share_lc] [soc] [peak], or
-        TRAFFIC VIDEO ON|OFF. soc: "low_high" (e.g. 0.3_0.7) or BASE; peak: "factor_start_duration" in s from the
-        start (e.g. 1.5_2700_1800) or NONE (block 31)."""
+              share_lc: float = M.SHARE_LC, soc: str = "BASE", peak: str = "NONE", inflow: str = "STOP"):
+        """TRAFFIC demand seed [eta_err_pct] [BASE|LONG] [warmup_s] [measure_s] [gate_share] [share_lc] [soc] [peak]
+        [inflow], or TRAFFIC VIDEO ON|OFF. soc: "low_high" (e.g. 0.3_0.7) or BASE; peak: "factor_start_duration" in s
+        from the start (e.g. 1.5_2700_1800) or NONE (block 31); inflow: STOP or CONTINUE (block 34)."""
         if demand.upper() == "VIDEO":
             self.video = str(seed).upper() not in ("OFF", "0")
             return True, f"TRAFFIC video mode {'on: announced drones shown as ghosts AN####' if self.video else 'off'}"
@@ -158,11 +164,16 @@ class Traffic(core.Entity):
             soc_range, pk = M.parse_soc(soc), M.parse_peak(peak)
         except ValueError as e:
             return False, f"TRAFFIC: {e}"
-        self.plan = M.draw(demand, int(seed), warmup + measure, pad, eta, M.V_ENTRY, M.SEP_H,
+        inflow = str(inflow).upper()
+        if inflow not in ("STOP", "CONTINUE"):
+            return False, f"TRAFFIC: inflow must be STOP or CONTINUE, got {inflow}"
+        after = M.INFLOW_AFTER if inflow == "CONTINUE" else 0.0      # block 34: arrivals after the measured hour
+        self.plan = M.draw(demand, int(seed), warmup + measure + after, pad, eta, M.V_ENTRY, M.SEP_H,
                            gate_share=float(gate_share), share_lc=float(share_lc),
                            soc_range=None if tuple(soc_range) == tuple(M.SOC_RANGE) else soc_range, peak=pk)
         self.t0, self.next, self.waiting, self.measured, self.done = sim.simt, 0, [], set(), False
         p = self.plan
+        self.n_end = int(np.searchsorted(p["time"], warmup + measure, side="left"))   # STOP: all of them
         if vpms is not None:                            # the list of arrivals for VPMS
             vpms.set_schedule(self.t0 + p["time"], p["gate"], p["is_lc"],
                               [f"{'LC' if lc else 'MC'}{k + 1:04d}" for k, lc in enumerate(p["is_lc"])])
@@ -189,9 +200,27 @@ class Traffic(core.Entity):
                         gate_rule="per gate SEP_H / V_ENTRY of the previous drone",
                         soc_low=float(soc_range[0]), soc_high=float(soc_range[1]),        # block 31
                         peak_factor=float(pk[0]) if pk else 1.0, peak_start=float(pk[1]) if pk else 0.0,
-                        peak_duration=float(pk[2]) if pk else 0.0)
+                        peak_duration=float(pk[2]) if pk else 0.0,
+                        inflow=inflow, inflow_after=float(after), arrivals_to_end=self.n_end)        # block 34
+            if fl.folder:                                 # block 34: every drawn arrival, to check that two runs
+                self.write_plan(os.path.join(fl.folder, "plan.csv"))       # got the same drones
         return True, (f"TRAFFIC: {n} arrivals ({n_lc} L+C) in {warmup + measure:.0f} s, "
                       f"seed {seed}, prediction error {eta} %, pad {pad}, {rule}"
                       + (f"; soc {soc_range[0]:g}-{soc_range[1]:g}" if tuple(soc_range) != tuple(M.SOC_RANGE) else "")
-                      + (f"; peak x{pk[0]:g} from {pk[1]:g} s for {pk[2]:g} s" if pk else ""))
+                      + (f"; peak x{pk[0]:g} from {pk[1]:g} s for {pk[2]:g} s" if pk else "")
+                      + (f"; inflow goes on {after:g} s after the measured hour ({n - self.n_end} more arrivals)"
+                         if inflow == "CONTINUE" else ""))
+
+    def write_plan(self, path):
+        """plan.csv: every drawn arrival (call sign, time from the start, gate, type, state of charge, pad time,
+        prediction error) with full precision, and whether it falls in the measured hour (block 34)."""
+        p = self.plan
+        with open(path, "w") as f:
+            f.write("k,id,time,gate,is_lc,soc,t_pad,eta_err,measured\n")
+            for k in range(len(p["time"])):
+                lc = bool(p["is_lc"][k])
+                meas = self.warmup <= p["time"][k] < self.warmup + self.measure
+                t, soc, pad, err = (float(p[c][k]) for c in ("time", "soc", "t_pad", "eta_err"))
+                f.write(f"{k},{'LC' if lc else 'MC'}{k + 1:04d},{t!r},{int(p['gate'][k])},{int(lc)},{soc!r},{pad!r},"
+                        f"{err!r},{int(meas)}\n")
 
