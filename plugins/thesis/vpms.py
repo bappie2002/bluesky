@@ -60,7 +60,8 @@ Rules of the structure (codes of the methodology and the Keuzes-Excel)
     a drone waits K_SPACING x SEP_H before it.
 
 TRAFFIC hands drones over (register); other drones are ignored. Events for FLIGHTLOG: arc_in, hold, ring, ring_join,
-ring_refused, restart, speedup, speedup_end, nogo, nogo_hold, direct_to, merge, touchdown.
+ring_refused, restart, restart_refused (block 36: "episode n: reason", once per kind of reason per hover episode;
+episode n is the n-th hold event of that drone), speedup, speedup_end, nogo, nogo_hold, direct_to, merge, touchdown.
 Commands (all before the traffic starts; LEG, RING, RINGMC and RESTART compute the horizon again unless HORIZON s set
 it; HORIZON -1 computes it again):
   VPMS SHOW | SHARED | SPEED | TARGET s | OFFSET m | LEG m | RING ON/OFF | RINGMC ON/OFF | RESTART ON/OFF | HORIZON s
@@ -68,6 +69,7 @@ This file only steers the drones; every number and formula is in experimenten/co
 Why each choice was made, and what it replaced: experimenten/docs/BESLUITEN.md.
 """
 import os
+import re
 import sys
 import numpy as np
 from bluesky import core, stack, traf, sim
@@ -136,6 +138,8 @@ class Vpms(core.Entity):
 
     def reset_state(self):
         self.pending = {}            # acid -> (gate, pad time, eta_err, time at the gate), filled by TRAFFIC
+        self.hold_n = {}             # block 36: acid -> number of hover episodes (HOLD) so far
+        self.restart_why = {}        # block 36: acid -> kinds of restart refusal logged in the current episode
         self.t_last_merge = -np.inf  # planned merge time of the last cleared drone
         self.merges = []             # (time, acid) at the merge point
         self.touchdowns = []         # (time, acid) on the pad
@@ -686,10 +690,20 @@ class Vpms(core.Entity):
                         self.hx[i], self.hy[i] = M.polar(M.arc_start_bearing(self.gate[i], self.is_lc[i])
                                                        + M.ARC_DIR * M.ARC_DEG, r)
                         self.event(i, "hold")
+                        acid = traf.id[i]                          # block 36: a new hover episode
+                        self.hold_n[acid] = self.hold_n.get(acid, 0) + 1
+                        self.restart_why[acid] = set()
                         if self.speedup[i]:
                             self.set_speedup(i, False, "hold")
                 if self.state[i] == M.HOLD and M.RESTART_ON and M.may_ring(lc):      # G2 restart
-                    ok, _ = self.restart_check(i, x, y, dist, progress, idx, now)
+                    ok, why = self.restart_check(i, x, y, dist, progress, idx, now)
+                    if not ok and why:                              # block 36: why the restart is refused, once per
+                        acid = traf.id[i]                           # kind of reason (numbers left out) per episode
+                        kind = re.sub(r"-?\d+(\.\d+)?", "#", why)
+                        seen = self.restart_why.setdefault(acid, set())
+                        if kind not in seen:
+                            seen.add(kind)
+                            self.event(i, "restart_refused", f"episode {self.hold_n.get(acid, 0)}: {why}")
                     if ok:
                         self.state[i], self.ring_go[i] = M.RING, 1
                         self.t_ring[i] = min(self.t_ring[i], now)

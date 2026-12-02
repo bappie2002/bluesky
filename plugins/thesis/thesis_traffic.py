@@ -8,7 +8,8 @@
   - Gives VPMS the list of arrival times (it may look H_ANNOUNCE ahead in it).
   - Creates every drone at its entry speed at the first update after its drawn time, placed where it is at that update;
     counts a drone created within SEP_H of another (VPMS close_entries, event entry_close; expected 0).
-  - Stops (HOLD) when every drone of the measured window has landed.
+  - Stops (HOLD) when the measured hour is over, every drone of the measured window has been created and none of them
+    is still flying (block 36: before, a run at low demand could stop before the end of the measured hour).
   - Inflow after the measured hour (block 34): STOP (the default, as before) draws arrivals up to the end of the
     measured hour; CONTINUE draws them INFLOW_AFTER s longer with the same demand and the same random streams, so the
     drones up to the end of the measured hour are exactly the same and only the inflow after it differs. Those later
@@ -135,6 +136,8 @@ class Traffic(core.Entity):
 
     def check_end(self):
         if self.done or self.next < self.n_end or self.waiting:      # block 34: later arrivals (CONTINUE) do not count
+            return
+        if sim.simt - self.t0 < self.warmup + self.measure:   # block 36: never before the end of the measured hour
             return
         if not any(acid in self.measured for acid in traf.id):
             self.done = True
