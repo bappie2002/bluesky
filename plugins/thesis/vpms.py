@@ -295,7 +295,9 @@ class Vpms(core.Entity):
         """Making room (P-17): the leaders that speed up, as {index: (for whom, gap)}. Per lane, a leader whose follower
         is an L+C closer than GAP_MIN + T_CLOSE x (V_ARC of the L+C - leader speed) speeds up; so does the last drone of a
         lane when an announced L+C would pass the gate that close behind it; and so does the drone ahead of a leader that
-        speeds up while it is within reach (a chain). A multicopter follower does not make its leader speed up."""
+        speeds up while it is within reach (a chain). A multicopter follower does not make its leader speed up.
+        Block 33: for a last drone past its entry leg the announced L+C is predicted with the straight-line distance
+        from the entry point when that is shorter than the distance along the lane."""
         restore, moving = {}, (M.ENTRY, M.ARC, M.RING)
         for i in idx:                       # block 29: the last drone on an arc makes room for an L+C ring flyer that is
             if self.state[i] != M.RING or not self.is_lc[i]:                # about to join that arc behind it
@@ -321,6 +323,11 @@ class Vpms(core.Entity):
             last = members[-1][1]                               # an announced L+C behind the last drone of the lane
             if now is not None and self.state[last] in moving and last not in restore:
                 s_last = self.along_lane(last, progress, d_start)
+                if self.state[last] != M.ENTRY:     # block 33: from the fixed turn on, along_lane counts the whole
+                    # entry leg (at T1 it jumps about 60 m) and then the path along the arc, while the L+C behind it will
+                    # follow at the straight-line gap (follow_speed); predict with the shorter of the two
+                    ex, ey = M.offset_xy(self.gate[last], self.is_lc[last], M.gate_distance())
+                    s_last = min(s_last, float(np.hypot(x[last] - ex, y[last] - ey)))
                 for t_a, lc_a in self.announced(now, key=key):
                     gap_pred = s_last + float(traf.tas[last]) * max(t_a - now, 0.0)
                     if lc_a and gap_pred < M.GAP_MIN + M.T_CLOSE * max(M.V_ARC[1] - float(traf.tas[last]), 0.0):
