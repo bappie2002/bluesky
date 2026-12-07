@@ -555,10 +555,16 @@ class Vpms(core.Entity):
         return np.sqrt(max(v_air ** 2 - w_cross ** 2, 0.0)) + w_along
 
     def hover(self, i, hx, hy):
-        """Hover at (hx, hy): nose into the wind at airspeed = wind speed; the position is held exactly."""
+        """Hover at (hx, hy), the position held exactly. With wind: nose into the wind at airspeed = wind speed.
+        In still air the drone keeps its heading (07-12-2026): 'nose into the wind' gave atan2(-0, -0) = 180 deg,
+        so every hovering drone turned south, and a drone cleared from hover could turn back over its own lane."""
         wn, we = self.wind(i)
         traf.lat[i], traf.lon[i] = M.to_latlon(hx, hy)
-        self.fly(i, track=np.degrees(np.arctan2(-we, -wn)), tas=float(np.hypot(wn, we)))
+        if wn == 0.0 and we == 0.0:
+            track = float(traf.hdg[i])
+        else:
+            track = float(np.degrees(np.arctan2(-we, -wn)))
+        self.fly(i, track=track, tas=float(np.hypot(wn, we)))
 
     # ------------------------------------------------------------------ main loop
     @core.timed_function(name="vpms", dt=M.DT)
