@@ -3,7 +3,9 @@
   flights.csv  one line per drone, written when the drone is deleted (after landing)
   events.csv   one line per event: spawn, change of flight mode, start and end of
                a loss of separation (at the end with its severity), end. Enough to rebuild
-               each drone's timeline.
+               each drone's timeline. The spawn line is written once ENERGY has computed the drone,
+               with the time at which the drone appeared (t_spawn), so it can follow events of that
+               drone at the same moment by up to one ENERGY step in the file.
 
 Separation: min_sep is the smallest horizontal distance to a drone that is
 less than SEP_V apart vertically. A loss of separation
@@ -13,7 +15,7 @@ min(1 - dh / SEP_H, 1 - dv / SEP_V): 0 at its edge, 1 at the same position; the 
 because the drone is out of the cylinder as soon as one of them reaches its minimum. Per episode the
 highest value (event los_end: the other drone, severity, dh and dv at that moment); per drone the
 number of episodes (n_los) and the highest severity (los_sev).
-  trace.csv    one line per drone per second. Only with "FLIGHTLOG name TRACE":
+  trace.csv    one line per drone per log update (DT_LOG, 0.5 s). Only with "FLIGHTLOG name TRACE":
                large, meant for figures and debugging, not for the experiments.
   run.json     the settings of the run (variant, target, structure, demand, seed, ...), written by
                TRAFFIC when it starts (run_info), so that the analysis knows
@@ -101,18 +103,23 @@ class FlightLog(core.Entity):
         for name in FROM_ENERGY:
             getattr(self, name)[:] = getattr(energy, name)
 
-        # New drones: spawn event
-        for i in np.flatnonzero(~self.started):
-            self.event(i, "spawn")
+        # New drones: spawn event, written once ENERGY has computed the drone (power > 0), so that its mode is a real
+        # flight mode; its time stays the moment the drone appeared (t_spawn). Decision 09-12: with DT_LOG 0.5 the log
+        # can see a new drone half a second before ENERGY does; it was then logged for that half second in the
+        # default mode hover, with an extra mode event and 0.5 s of hover. The separation below covers every drone
+        # from the moment it appears.
+        new = ~self.started & (self.power > 0)
+        for i in np.flatnonzero(new):
+            self.event(i, "spawn", t=self.t_spawn[i])
         # Change of flight mode: the event is the new mode, info is the old one
         for i in np.flatnonzero(self.started & (self.mode != old_mode)):
             self.event(i, M.MODES[int(self.mode[i])], M.MODES[int(old_mode[i])])
-        self.started[:] = True
+        self.started |= new
 
-        # Time per mode
-        self.t_hover += np.where(self.mode == 0, dt, 0.0)
-        self.t_rotor += np.where(self.mode == 1, dt, 0.0)
-        self.t_wing += np.where(self.mode == 2, dt, 0.0)
+        # Time per mode, from the step in which ENERGY first computed the drone
+        self.t_hover += np.where(self.started & (self.mode == 0), dt, 0.0)
+        self.t_rotor += np.where(self.started & (self.mode == 1), dt, 0.0)
+        self.t_wing += np.where(self.started & (self.mode == 2), dt, 0.0)
 
         # Separation (flat earth around the mean position of the traffic, fine within a few km). Decision 12-11-2026:
         # was each drone's own cos(lat) on the absolute longitude, which leaked 5.5 % of the north-south distance into
@@ -151,17 +158,21 @@ class FlightLog(core.Entity):
                                      traf.tas[i], M.MODES[int(self.mode[i])], self.power[i],
                                      self.used_wh[i], self.soc[i]])
 
-    def event(self, i, name, info=""):
+    def event(self, i, name, info="", t=None):
         """Write one event of drone i (index) with its state at that moment. SoC and energy come straight from
-        ENERGY when it is loaded, so the energy per phase between two events is at most one ENERGY step (1 s) old."""
+        ENERGY when it is loaded, so the energy per phase between two events is at most one ENERGY step (1 s) old.
+        t: the time to write, if not now (only the spawn event, which is written once ENERGY knows the drone).
+        The mode is left empty while ENERGY has not yet computed the drone (decision 09-12): its default, hover,
+        would otherwise count as hover in the analysis from the spawn time on."""
         energy = energy_plugin()
         # live only while ENERGY's arrays line up with ours: while BlueSky deletes drones, ENERGY may already have
         # removed them (its index i is then another drone), and the copy is used, as before
         live = energy is not None and len(energy.used_wh) == len(self.used_wh)
         soc = energy.soc[i] if live else self.soc[i]
         used = energy.used_wh[i] if live else self.used_wh[i]
-        self.write("events", [sim.simt, traf.id[i], name, info,
-                              M.MODES[int(self.mode[i])], traf.tas[i], traf.alt[i], soc, used])
+        mode = M.MODES[int(self.mode[i])] if self.power[i] > 0 else ""
+        self.write("events", [sim.simt if t is None else t, traf.id[i], name, info,
+                              mode, traf.tas[i], traf.alt[i], soc, used])
 
     def end_episode(self, i):
         """End of a LoS episode of drone i: event los_end with its severity; keep the highest per drone."""
