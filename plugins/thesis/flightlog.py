@@ -160,7 +160,7 @@ class FlightLog(core.Entity):
 
     def event(self, i, name, info="", t=None):
         """Write one event of drone i (index) with its state at that moment. SoC and energy come straight from
-        ENERGY when it is loaded, so the energy per phase between two events is at most one ENERGY step (1 s) old.
+        ENERGY when it is loaded, so the energy per phase between two events is at most one ENERGY step (0.5 s) old.
         t: the time to write, if not now (only the spawn event, which is written once ENERGY knows the drone).
         The mode is left empty while ENERGY has not yet computed the drone (decision 09-12): its default, hover,
         would otherwise count as hover in the analysis from the spawn time on."""

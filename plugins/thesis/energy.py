@@ -1,6 +1,6 @@
 """ ENERGY: battery state of charge (SoC) of every drone.
 
-Every DT_ENERGY (1 s): energy used = P(configuration, airspeed) x dt, subtracted from the battery; per drone also the
+Every DT_ENERGY (0.5 s): energy used = P(configuration, airspeed) x dt, subtracted from the battery; per drone also the
 power now, the flight mode (hover, rotor, wing) and the energy per mode, which FLIGHTLOG writes out.
 
 Transitions of the Lift+Cruise are blocks of energy and time (Mathur et al. 2025, Table 9, scaled with the hover power).
